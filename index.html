@@ -1,0 +1,190 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>OUR FRIDGE - 终极稳定版</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://cdn.jsdelivr.net/npm/qrcodejs@1.0.0/qrcode.min.js"></script>
+    <script src="https://unpkg.com/html5-qrcode"></script>
+    <script src="https://cdn.jsdelivr.net/npm/xlsx@0.18.5/dist/xlsx.full.min.js"></script>
+    <style>
+        /* 打印时隐藏不必要的按钮 */
+        @media print { .no-print { display: none !important; } }
+        /* 针对 iOS Chrome 录音时的动画 */
+        .recording { animation: pulse 1.5s infinite; color: #ef4444; }
+        @keyframes pulse { 0% { opacity: 1; } 50% { opacity: 0.5; } 100% { opacity: 1; } }
+    </style>
+</head>
+<body class="bg-slate-50 min-h-screen text-slate-900 pb-32">
+    <div class="max-w-md mx-auto p-4">
+        <header class="flex justify-between items-center py-6 no-print">
+            <h1 class="text-2xl font-black text-indigo-600 tracking-tighter uppercase">Our Fridge</h1>
+            <div class="flex gap-2">
+                <button onclick="safeShare()" class="bg-indigo-100 text-indigo-700 px-3 py-2 rounded-xl text-xs font-bold">📤 分享</button>
+                <button onclick="safeStartScanner()" class="bg-slate-200 text-slate-700 px-3 py-2 rounded-xl text-xs font-bold">📥 同步</button>
+            </div>
+        </header>
+
+        <div class="bg-white rounded-3xl shadow-xl p-6 mb-6 border border-slate-100 no-print">
+            <div class="space-y-4">
+                <div class="relative">
+                    <input type="text" id="foodName" placeholder="录入食材..." class="w-full bg-slate-50 rounded-xl p-3 pr-12 outline-none text-sm focus:ring-2 focus:ring-indigo-500">
+                    <button onclick="startVoice()" class="absolute right-3 top-3" id="micBtn">🎤</button>
+                </div>
+                <select id="foodLocation" class="w-full bg-slate-50 rounded-xl p-3 outline-none text-sm text-slate-500">
+                    <option value="厨房-冷藏">厨房-冷藏</option>
+                    <option value="厨房-冷冻">厨房-冷冻</option>
+                    <option value="冰柜-1格">冰柜-1格</option>
+                    <option value="冰柜-2格">冰柜-2格</option>
+                    <option value="冰柜-3格">冰柜-3格</option>
+                    <option value="冰柜-4格">冰柜-4格</option>
+                </select>
+                <input type="date" id="expiryDate" class="w-full bg-slate-50 rounded-xl p-3 text-sm outline-none">
+                <button onclick="handleSave()" class="w-full bg-indigo-600 text-white py-4 rounded-2xl font-black shadow-lg active:scale-95 transition">存入冰箱</button>
+            </div>
+        </div>
+
+        <div class="mb-8 bg-indigo-50/50 rounded-3xl p-6 no-print border border-indigo-100 shadow-sm">
+            <div class="flex justify-between items-center mb-4">
+                <h2 class="text-sm font-black text-indigo-900 uppercase tracking-tighter">🛒 待买清单</h2>
+                <button onclick="clearShopping()" class="text-[10px] text-indigo-400 font-bold uppercase">清空已买</button>
+            </div>
+            <div class="flex flex-wrap gap-2 mb-4">
+                <button onclick="addToShopping('鸡蛋')" class="px-3 py-1 bg-white rounded-lg text-[10px] border shadow-sm">🥚 鸡蛋</button>
+                <button onclick="addToShopping('牛奶')" class="px-3 py-1 bg-white rounded-lg text-[10px] border shadow-sm">🥛 牛奶</button>
+                <button onclick="addToShopping('肉类')" class="px-3 py-1 bg-white rounded-lg text-[10px] border shadow-sm">🥩 肉类</button>
+            </div>
+            <ul id="shoppingList" class="space-y-2"></ul>
+        </div>
+
+        <div id="foodList" class="space-y-6"></div>
+
+        <div class="fixed bottom-6 left-4 right-4 flex gap-2 no-print">
+            <button onclick="exportToExcel()" class="flex-1 bg-emerald-600 text-white py-3 rounded-xl text-xs font-bold shadow-lg">导出 EXCEL</button>
+            <button onclick="window.print()" class="flex-1 bg-rose-600 text-white py-3 rounded-xl text-xs font-bold shadow-lg">PDF / 打印</button>
+        </div>
+
+        <div id="shareModal" class="hidden fixed inset-0 bg-black/80 backdrop-blur-sm flex items-center justify-center z-50 p-6 no-print">
+            <div class="bg-white p-6 rounded-[2.5rem] w-full max-w-xs text-center shadow-2xl">
+                <div id="qrcode" class="flex justify-center mb-4"></div>
+                <button onclick="document.getElementById('shareModal').classList.add('hidden')" class="w-full py-3 bg-slate-100 rounded-2xl text-slate-500 font-bold text-sm">关闭</button>
+            </div>
+        </div>
+        <div id="scanner-layer" class="hidden fixed inset-0 bg-black z-50 flex flex-col no-print">
+            <div id="reader" class="flex-1"></div>
+            <button onclick="safeStopScanner()" class="py-6 bg-white font-bold text-red-500">取消扫码</button>
+        </div>
+    </div>
+
+    <script>
+        let db;
+        const request = indexedDB.open("FridgeFinalStable", 1);
+        request.onupgradeneeded = e => {
+            let d = e.target.result;
+            d.createObjectStore("items", { keyPath: "id", autoIncrement: true });
+            d.createObjectStore("shopping", { keyPath: "id", autoIncrement: true });
+        };
+        request.onsuccess = e => { db = e.target.result; renderAll(); };
+
+        function renderAll() { renderInventory(); renderShopping(); }
+
+        // 保存逻辑
+        function handleSave() {
+            const name = document.getElementById('foodName').value.trim();
+            const date = document.getElementById('expiryDate').value;
+            const loc = document.getElementById('foodLocation').value;
+            if(!name || !date) return alert("信息填写不完整");
+            db.transaction("items", "readwrite").objectStore("items").add({name, date, loc}).onsuccess = () => {
+                document.getElementById('foodName').value = "";
+                renderAll();
+            };
+        }
+
+        // 渲染库存 (视觉预警)
+        function renderInventory() {
+            db.transaction("items", "readonly").objectStore("items").getAll().onsuccess = e => {
+                const groups = e.target.result.reduce((acc, i) => { (acc[i.loc] = acc[i.loc] || []).push(i); return acc; }, {});
+                document.getElementById('foodList').innerHTML = Object.keys(groups).map(loc => `
+                    <div>
+                        <h3 class="text-[10px] font-black text-slate-400 mb-2 uppercase tracking-widest pl-1">${loc}</h3>
+                        <div class="space-y-2">
+                            ${groups[loc].sort((a,b)=>new Date(a.date)-new Date(b.date)).map(i => {
+                                const diff = Math.ceil((new Date(i.date)-new Date())/86400000);
+                                const style = diff <= 0 ? "bg-red-50 border-red-100" : diff <= 3 ? "bg-amber-50 border-amber-100" : "bg-white";
+                                const tag = diff <= 0 ? "已过期" : diff <= 3 ? "快吃!" : `余 ${diff} 天`;
+                                const tagStyle = diff <= 0 ? "bg-red-500 text-white" : diff <= 3 ? "bg-amber-500 text-white" : "bg-emerald-100 text-emerald-600";
+                                return `<div class="${style} p-4 rounded-2xl flex justify-between items-center shadow-sm border border-slate-100">
+                                    <div><div class="font-bold text-slate-700 text-sm">${i.name}</div><div class="text-[10px] text-slate-400 font-mono">${i.date}</div></div>
+                                    <div class="flex items-center gap-3">
+                                        <span class="text-[9px] px-2 py-1 rounded-lg ${tagStyle} font-bold">${tag}</span>
+                                        <button onclick="addToShopping('${i.name}')">🛒</button>
+                                        <button onclick="delItem(${i.id}, '${i.name}')" class="text-slate-200 hover:text-red-400 transition">✕</button>
+                                    </div>
+                                </div>`}).join('')}
+                        </div>
+                    </div>`).join('');
+            };
+        }
+
+        // 购物清单逻辑
+        function renderShopping() {
+            db.transaction("shopping", "readonly").objectStore("shopping").getAll().onsuccess = e => {
+                const list = e.target.result;
+                document.getElementById('shoppingList').innerHTML = list.length === 0 ? 
+                    `<li class="text-[10px] text-slate-300 italic text-center py-2">没有待买项目</li>` :
+                    list.map(i => `<li class="flex justify-between items-center bg-white p-3 rounded-xl text-xs border border-indigo-50 shadow-sm mb-1">
+                        <span class="font-bold text-indigo-700">${i.name}</span>
+                        <button onclick="delShopping(${i.id})" class="text-indigo-400 font-black px-2">✓</button>
+                    </li>`).join('');
+            };
+        }
+        function addToShopping(name) { db.transaction("shopping", "readwrite").objectStore("shopping").add({name}).onsuccess = () => renderShopping(); }
+        function delShopping(id) { db.transaction("shopping", "readwrite").objectStore("shopping").delete(id).onsuccess = () => renderShopping(); }
+        function clearShopping() { db.transaction("shopping", "readwrite").objectStore("shopping").clear().onsuccess = () => renderShopping(); }
+        function delItem(id, name) { if(confirm(`吃完 "${name}" 并加入清单吗？`)) addToShopping(name); db.transaction("items", "readwrite").objectStore("items").delete(id).onsuccess = () => renderAll(); }
+
+        // 导出与分享 (针对 iPhone Chrome 优化)
+        function exportToExcel() {
+            db.transaction("items", "readonly").objectStore("items").getAll().onsuccess = e => {
+                const ws = XLSX.utils.json_to_sheet(e.target.result.map(i => ({"食材":i.name, "到期日":i.date, "位置":i.loc})));
+                const wb = XLSX.utils.book_new(); XLSX.utils.book_append_sheet(wb, ws, "库存");
+                XLSX.writeFile(wb, `冰箱盘点_${new Date().toLocaleDateString()}.xlsx`);
+            };
+        }
+        function safeShare() {
+            db.transaction("items", "readonly").objectStore("items").getAll().onsuccess = e => {
+                const data = btoa(encodeURIComponent(JSON.stringify(e.target.result)));
+                document.getElementById("qrcode").innerHTML = "";
+                new QRCode(document.getElementById("qrcode"), { text: "FRIDGE:" + data, width: 200, height: 200 });
+                document.getElementById("shareModal").classList.remove("hidden");
+            };
+        }
+
+        let scanner;
+        function safeStartScanner() {
+            document.getElementById("scanner-layer").classList.remove("hidden");
+            scanner = new Html5Qrcode("reader");
+            scanner.start({ facingMode: "environment" }, { fps: 10, qrbox: 250 }, (txt) => {
+                if(txt.startsWith("FRIDGE:")){
+                    const items = JSON.parse(decodeURIComponent(atob(txt.replace("FRIDGE:",""))));
+                    const tx = db.transaction("items", "readwrite");
+                    items.forEach(i => { delete i.id; tx.objectStore("items").add(i); });
+                    tx.oncomplete = () => { safeStopScanner(); renderAll(); alert("同步完成"); };
+                }
+            }).catch(e => alert("请确保已授权相机且网址为 HTTPS"));
+        }
+        function safeStopScanner() { if(scanner) scanner.stop().then(()=>document.getElementById("scanner-layer").classList.add("hidden")); }
+        
+        function startVoice() {
+            const sr = window.SpeechRecognition || window.webkitSpeechRecognition;
+            if(!sr) return alert("环境不支持语音");
+            const rec = new sr(); rec.lang = 'zh-CN';
+            rec.onstart = () => document.getElementById('micBtn').classList.add('recording');
+            rec.onresult = e => document.getElementById('foodName').value = e.results[0][0].transcript;
+            rec.onend = () => document.getElementById('micBtn').classList.remove('recording');
+            rec.start();
+        }
+    </script>
+</body>
+</html>
